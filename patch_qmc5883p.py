@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Patches INAV 6.1.1's QMC5883L compass driver to support QMC5883P (I2C 0x2C).
+Patches INAV 6.1.1's QMC5883L compass driver to support QMC5883P (I2C 0x2C),
+and adds 25 MHz HSE (PLL_M = 25) support for STM32F411CE BlackPill.
 
 No INAV Configurator changes required:
   - Select "QMC5883" or "AUTO" in Configurator 6.1.0 (or CLI: set mag_hardware = QMC5883)
@@ -145,7 +146,6 @@ def patch_i2c_address(inav_dir: Path) -> int:
             continue
 
         new_text = text
-        # Pattern 1: Bus device table entries containing DEVHW_QMC5883 and 0x0D on same line/block
         lines = new_text.splitlines(keepends=True)
         modified_file = False
         for i, line in enumerate(lines):
@@ -157,7 +157,6 @@ def patch_i2c_address(inav_dir: Path) -> int:
                     changed += 1
                     modified_file = True
                 else:
-                    # Sometimes address is on next 1-3 lines in busdev table
                     for j in range(1, 5):
                         if i + j < len(lines) and re.search(r"0x0[dD]\b", lines[i + j]) and "DEVHW_" not in lines[i + j]:
                             old_l = lines[i + j]
@@ -173,6 +172,29 @@ def patch_i2c_address(inav_dir: Path) -> int:
 
     return changed
 
+def patch_hse_25mhz(inav_dir: Path) -> bool:
+    """Add HSE_VALUE == 25000000 (PLL_M = 25) support to system_stm32f4xx.c for BlackPill."""
+    sys_c = inav_dir / "src" / "main" / "target" / "system_stm32f4xx.c"
+    if not sys_c.exists():
+        print(f"[WARN] Not found: {sys_c}")
+        return False
+
+    text = sys_c.read_text(encoding="utf-8", errors="ignore")
+    pattern = re.compile(r"([ \t]*#else[^\n]*\n[ \t]*#error\s+Invalid\s+HSE_VALUE)")
+    replacement = (
+        "#elif (HSE_VALUE == 25000000)\n"
+        "        #define PLL_M 25\n"
+        "\\1"
+    )
+    new_text, count = pattern.subn(replacement, text)
+    if count == 0:
+        print("[ERROR] Could not find '#error Invalid HSE_VALUE' in system_stm32f4xx.c!")
+        return False
+
+    sys_c.write_text(new_text, encoding="utf-8")
+    print(f"[PATCH] Added 25 MHz HSE (PLL_M = 25) in {sys_c.relative_to(inav_dir)} ({count} block(s))")
+    return True
+
 def main():
     if len(sys.argv) != 2:
         print("Usage: python3 patch_qmc5883p.py <path-to-inav-source>")
@@ -184,6 +206,10 @@ def main():
         print(f"[ERROR] Not found: {driver_path}")
         sys.exit(1)
 
+    # 0. Add 25 MHz HSE crystal support for STM32F411 BlackPill
+    if not patch_hse_25mhz(inav_dir):
+        sys.exit(1)
+
     # 1. Patch I2C address 0x0D -> 0x2C first
     addr_changes = patch_i2c_address(inav_dir)
     if addr_changes == 0:
@@ -191,18 +217,15 @@ def main():
         sys.exit(1)
 
     # 2. Replace compass_qmc5883l.c with QMC5883P driver
-    # Preserve busDeviceInit first argument compatibility if INAV 6.1.1 uses BUSTYPE_ANY
     orig = driver_path.read_text(encoding="utf-8")
     driver_code = QMC5883P_DRIVER_C
     if "BUSTYPE_ANY" in orig and "BUSTYPE_I2C" not in orig:
         driver_code = driver_code.replace("BUSTYPE_I2C", "BUSTYPE_ANY")
-    # Match exact detect function name (qmc5883Detect vs qmc5883lDetect)
     m = re.search(r"bool\s+(qmc5883l?Detect)\s*\(", orig)
     if m and m.group(1) != "qmc5883Detect":
         driver_code = driver_code.replace("qmc5883Detect", m.group(1))
         print(f"[PATCH] Matched detect function name: {m.group(1)}")
 
-    # Check if mag->magSensorToUse exists in original
     if "magSensorToUse" not in orig:
         print("[WARN] 'magSensorToUse' not found in original driver; preserving original busDeviceInit line.")
         orig_init = re.search(r"mag->busDev\s*=\s*busDeviceInit\([^;]+;", orig)
