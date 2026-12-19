@@ -62,9 +62,8 @@
 #define ADC_CHANNEL_1_PIN       PA4
 #define VBAT_ADC_CHANNEL        ADC_CHN_1
 
-// *************** RX (PPM on PA3) ***************
-#define USE_RX_PPM
-#define DEFAULT_RX_TYPE         RX_TYPE_PPM
+// *************** RX (Serial iBUS on UART2 RX / PA3) ***************
+#define DEFAULT_RX_TYPE         RX_TYPE_SERIAL
 
 // *************** Outputs ***************
 #define MAX_PWM_OUTPUT_PORTS    8
