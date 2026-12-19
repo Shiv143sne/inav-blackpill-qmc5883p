@@ -1,0 +1,62 @@
+name: Build INAV 6.1.1 STM32F411CE (QMC5883P)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build python3 ruby wget bzip2 xz-utils
+
+      - name: Cache ARM GCC 10.2.1 toolchain
+        id: cache-gcc
+        uses: actions/cache@v4
+        with:
+          path: /opt/gcc-arm-none-eabi-10-2020-q4-major
+          key: gcc-arm-none-eabi-10-2020-q4-major-linux
+
+      - name: Download ARM GCC 10.2.1 (if not cached)
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://developer.arm.com/-/media/Files/downloads/gnu-rm/10-2020q4/gcc-arm-none-eabi-10-2020-q4-major-x86_64-linux.tar.bz2
+          sudo tar -xjf gcc-arm-none-eabi-10-2020-q4-major-x86_64-linux.tar.bz2 -C /opt
+          rm gcc-arm-none-eabi-10-2020-q4-major-x86_64-linux.tar.bz2
+
+      - name: Clone INAV 6.1.1
+        run: |
+          git clone --branch 6.1.1 --depth 1 https://github.com/iNavFlight/inav.git inav
+
+      - name: Add STM32F411CE BlackPill target
+        run: |
+          rm -rf inav/src/main/target/STM32F411CE
+          cp -r target/STM32F411CE inav/src/main/target/STM32F411CE
+
+      - name: Patch QMC5883P (0x2C) compass driver
+        run: |
+          python3 patch_qmc5883p.py inav
+
+      - name: Compile STM32F411CE.hex
+        run: |
+          export PATH="/opt/gcc-arm-none-eabi-10-2020-q4-major/bin:$PATH"
+          arm-none-eabi-gcc --version
+          mkdir -p inav/build
+          cd inav/build
+          cmake -G Ninja ..
+          cmake --build . --target STM32F411CE
+          ls -lh *.hex
+
+      - name: Upload firmware .hex artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inav_6.1.1_STM32F411CE_QMC5883P
+          path: inav/build/*.hex
